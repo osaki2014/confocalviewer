@@ -1,0 +1,1050 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8" />
+  <title>共焦点3Dビューア（スライス＋Volume＋手描き＋保存＋実寸）</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <style>
+    *{box-sizing:border-box;margin:0;padding:0;}
+    html,body{
+      height:100%;
+      font-family: system-ui,-apple-system,BlinkMacSystemFont,"M PLUS Rounded 1c",sans-serif;
+      background:#111;
+      color:#eee;
+    }
+    #app{height:100%;display:flex;flex-direction:column;}
+    header{
+      padding:8px 12px;background:#181818;border-bottom:1px solid #333;
+      display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;font-size:14px;
+    }
+    header h1{font-size:16px;font-weight:600;margin-right:auto;}
+    .ctrl-group{display:flex;align-items:center;gap:6px;flex-wrap:wrap;}
+    .ctrl-group label{font-size:12px;opacity:0.85;}
+    input[type=range]{accent-color:#4ade80;}
+    select, button{
+      background:#222;border:1px solid #444;border-radius:4px;
+      color:#eee;font-size:12px;padding:2px 8px;cursor:pointer;
+    }
+    button:hover{background:#333;}
+    input[type=color]{
+      width:32px;height:20px;padding:0;border:1px solid #444;border-radius:4px;
+      background:#222;
+    }
+    input[type=number]{
+      background:#222;border:1px solid #444;border-radius:4px;
+      color:#eee;font-size:12px;padding:2px 4px;width:70px;
+    }
+    main{flex:1;display:flex;min-height:0;}
+    #slicePanel,#volumePanel{
+      flex:1;min-width:0;display:flex;flex-direction:column;border-left:1px solid #222;
+    }
+    #slicePanel{border-left:none;border-right:1px solid #222;}
+    .panel-header{
+      padding:6px 10px;background:#181818;border-bottom:1px solid #222;
+      font-size:13px;display:flex;justify-content:space-between;align-items:center;
+    }
+    .hint{font-size:11px;opacity:0.6;}
+    .panel-body{flex:1;position:relative;background:#000;}
+    #sliceCanvas{
+      width:100%;height:100%;display:block;background:#000;
+      cursor:crosshair;
+    }
+    #volumeContainer{position:absolute;inset:0;}
+
+    /* 3D 上のスケール表示 */
+    #volumeScaleOverlay{
+      position:absolute;
+      left:8px;
+      bottom:8px;
+      background:rgba(0,0,0,0.6);
+      padding:4px 6px;
+      border-radius:4px;
+      font-size:11px;
+      line-height:1.4;
+      pointer-events:none;
+      white-space:nowrap;
+    }
+
+    /* ドラッグ＆ドロップのビジュアル */
+    body.dragover #dropOverlay{
+      display:flex;
+    }
+    #dropOverlay{
+      position:fixed;inset:0;
+      background:#00000088;
+      color:#fff;
+      z-index:100;
+      display:none;
+      align-items:center;
+      justify-content:center;
+      font-size:20px;
+      text-align:center;
+      pointer-events:none;
+    }
+  </style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <h1>共焦点3Dビューア</h1>
+
+    <div class="ctrl-group">
+      <button id="openStackBtn">共焦点画像を開く</button>
+      <button id="save3DConfigBtn">3Dファイル保存</button>
+      <button id="load3DConfigBtn">3Dファイルを開く</button>
+      <button id="save3DImageBtn">3D画像保存</button>
+      <!-- 非表示file入力 -->
+      <input id="openStackInput" type="file" accept="image/*" multiple style="display:none" />
+      <input id="load3DConfigInput" type="file" accept="application/json" style="display:none" />
+    </div>
+
+    <div class="ctrl-group">
+      <label for="sliceIndex">スライス</label>
+      <input id="sliceIndex" type="range" min="1" max="1" value="1" />
+      <span id="sliceIndexLabel">- / -</span>
+    </div>
+
+    <div class="ctrl-group">
+      <label for="sliceBrightness">明るさ</label>
+      <input id="sliceBrightness" type="range" min="0.3" max="2.0" step="0.1" value="1.0" />
+    </div>
+
+    <div class="ctrl-group">
+      <label for="sliceContrast">コントラスト</label>
+      <input id="sliceContrast" type="range" min="0.5" max="2.5" step="0.1" value="1.0" />
+    </div>
+
+    <div class="ctrl-group">
+      <label for="sliceThreshold">閾値</label>
+      <input id="sliceThreshold" type="range" min="0" max="255" step="1" value="0" />
+    </div>
+
+    <div class="ctrl-group">
+      <label for="volumeOpacity">Volume 不透明度</label>
+      <input id="volumeOpacity" type="range" min="0.05" max="0.8" step="0.01" value="0.18" />
+    </div>
+
+    <div class="ctrl-group">
+      <label for="layerGap">レイヤー間隔</label>
+      <!-- 物理比率に対応できるよう範囲を少し広めに -->
+      <input id="layerGap" type="range" min="0.1" max="10.0" step="0.1" value="1.0" />
+    </div>
+
+    <div class="ctrl-group">
+      <label for="volumeMode">3D 表現</label>
+      <select id="volumeMode">
+        <option value="volume">加算ボリューム</option>
+        <option value="planes">平面スタック</option>
+        <option value="ometiff">OME-TIFF（概念）</option>
+        <option value="omezarr">OME-Zarr（概念）</option>
+      </select>
+    </div>
+
+    <!-- ★ 物理寸法入力欄（CZI の情報を転記） -->
+    <div class="ctrl-group">
+      <label>Width(µm)</label><input id="widthUmInput" type="number" step="0.01" />
+      <label>Height(µm)</label><input id="heightUmInput" type="number" step="0.01" />
+      <label>Voxel X(µm)</label><input id="voxelXInput" type="number" step="0.001" />
+      <label>Y</label><input id="voxelYInput" type="number" step="0.001" />
+      <label>Z</label><input id="voxelZInput" type="number" step="0.001" />
+      <button id="applyPhysicalBtn">物理寸法適用</button>
+    </div>
+
+    <div class="ctrl-group">
+      <label for="penColor">線色</label>
+      <input id="penColor" type="color" value="#ff0000" />
+      <label for="penSize">太さ</label>
+      <input id="penSize" type="range" min="1" max="15" step="1" value="3" />
+      <label><input id="eraserToggle" type="checkbox" /> 消しゴム</label>
+    </div>
+
+    <div class="ctrl-group">
+      <label for="bgColor">3D背景</label>
+      <input id="bgColor" type="color" value="#000000" />
+    </div>
+
+    <div class="ctrl-group">
+      <label><input id="animateToggle" type="checkbox" checked /> 自動回転</label>
+    </div>
+  </header>
+
+  <main>
+    <section id="slicePanel">
+      <div class="panel-header">
+        <span>スライス表示（2D）＋手描き</span>
+        <span class="hint">まず「共焦点画像を開く」か画面にファイルをドロップ</span>
+      </div>
+      <div class="panel-body">
+        <canvas id="sliceCanvas"></canvas>
+      </div>
+    </section>
+
+    <section id="volumePanel">
+      <div class="panel-header">
+        <span>Volume Rendering（3D）</span>
+        <span class="hint">ドラッグ：回転／ホイール：ズーム</span>
+      </div>
+      <div class="panel-body">
+        <div id="volumeContainer"></div>
+        <!-- 物理スケール表示 -->
+        <div id="volumeScaleOverlay"></div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<div id="dropOverlay">共焦点画像ファイルをここにドロップ<br/><small>ファイル名末尾の数字で順番を自動判定します</small></div>
+
+<!-- three.js（グローバル THREE） -->
+<script src="https://cdn.jsdelivr.net/npm/three@0.150.0/build/three.min.js"></script>
+
+<script>
+  // ========= DOM 取得 =========
+  const sliceCanvas          = document.getElementById('sliceCanvas');
+  const sliceCtx             = sliceCanvas.getContext('2d');
+  const sliceIndexInput      = document.getElementById('sliceIndex');
+  const sliceIndexLabel      = document.getElementById('sliceIndexLabel');
+  const sliceBrightnessInput = document.getElementById('sliceBrightness');
+  const sliceContrastInput   = document.getElementById('sliceContrast');
+  const sliceThresholdInput  = document.getElementById('sliceThreshold');
+  const volumeOpacityInput   = document.getElementById('volumeOpacity');
+  const layerGapInput        = document.getElementById('layerGap');
+  const volumeModeSelect     = document.getElementById('volumeMode');
+  const animateToggle        = document.getElementById('animateToggle');
+  const penColorInput        = document.getElementById('penColor');
+  const penSizeInput         = document.getElementById('penSize');
+  const eraserToggle         = document.getElementById('eraserToggle');
+  const bgColorInput         = document.getElementById('bgColor');
+  const volumeContainer      = document.getElementById('volumeContainer');
+  const volumeScaleOverlay   = document.getElementById('volumeScaleOverlay');
+
+  const widthUmInput         = document.getElementById('widthUmInput');
+  const heightUmInput        = document.getElementById('heightUmInput');
+  const voxelXInput          = document.getElementById('voxelXInput');
+  const voxelYInput          = document.getElementById('voxelYInput');
+  const voxelZInput          = document.getElementById('voxelZInput');
+  const applyPhysicalBtn     = document.getElementById('applyPhysicalBtn');
+
+  const openStackBtn         = document.getElementById('openStackBtn');
+  const save3DConfigBtn      = document.getElementById('save3DConfigBtn');
+  const load3DConfigBtn      = document.getElementById('load3DConfigBtn');
+  const save3DImageBtn       = document.getElementById('save3DImageBtn');
+  const openStackInput       = document.getElementById('openStackInput');
+  const load3DConfigInput    = document.getElementById('load3DConfigInput');
+  const dropOverlay          = document.getElementById('dropOverlay');
+
+  // ========= 状態 =========
+  let sliceImages = [];      // HTMLImageElement[]
+  let imageWidth = 0;
+  let imageHeight = 0;
+  let numSlices = 0;
+
+  const overlayLayers = [];  // per slice {canvas, ctx}
+
+  let renderer = null;
+  let scene = null;
+  let camera = null;
+  let volumeGroup = null;
+
+  let autoRotate = true;
+  let baseDz = 1;            // 基準間隔（1/numSlices）
+  let layerGapScale = Number(layerGapInput.value);
+
+  // 物理情報（µm）
+  let physicalWidthUm  = null;
+  let physicalHeightUm = null;
+  let voxelXUm = null;
+  let voxelYUm = null;
+  let voxelZUm = null;
+
+  // 3D回転用
+  let isDragging3D = false;
+  let lastX3D = 0, lastY3D = 0;
+  let targetDistance = 3;
+
+  // 2D手描き
+  let isDrawing = false;
+  let lastDrawX = 0, lastDrawY = 0;
+  let lastScale = 1, lastDX = 0, lastDY = 0;
+  let isErasingMode = false;
+
+  let shownOmeTiffHint = false;
+  let shownOmeZarrHint = false;
+
+  // ========= ヘルパー =========
+  function dataUrlToImage(dataUrl){
+    return new Promise((resolve,reject)=>{
+      const img = new Image();
+      img.onload = ()=>resolve(img);
+      img.onerror = reject;
+      img.src = dataUrl;
+    });
+  }
+
+  function getOverlayLayer(idx){
+    if(!overlayLayers[idx]){
+      const c = document.createElement('canvas');
+      c.width = imageWidth;
+      c.height = imageHeight;
+      const ctx = c.getContext('2d');
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      overlayLayers[idx] = { canvas:c, ctx:ctx };
+    }
+    return overlayLayers[idx];
+  }
+
+  function resizeSliceCanvas(){
+    const rect = sliceCanvas.parentElement.getBoundingClientRect();
+    sliceCanvas.width  = rect.width;
+    sliceCanvas.height = rect.height;
+  }
+
+  // 明るさ・コントラスト・閾値適用
+  function processSliceToCanvas(img, brightness, contrast, threshold){
+    const w = img.naturalWidth;
+    const h = img.naturalHeight;
+    const c = document.createElement('canvas');
+    c.width = w; c.height = h;
+    const ctx = c.getContext('2d');
+    ctx.drawImage(img,0,0);
+    const imgData = ctx.getImageData(0,0,w,h);
+    const data = imgData.data;
+    const b = brightness;
+    const ct = contrast;
+    const thr = threshold|0;
+    for(let i=0;i<data.length;i+=4){
+      for(let ch=0; ch<3; ch++){
+        let v = data[i+ch] * b;
+        v = (v - 128) * ct + 128;
+        if(v < 0) v = 0;
+        if(v > 255) v = 255;
+        data[i+ch] = v;
+      }
+      if(thr > 0){
+        const intensity = (data[i] + data[i+1] + data[i+2]) / 3;
+        if(intensity < thr){
+          data[i+3] = 0;
+        }
+      }
+    }
+    ctx.putImageData(imgData,0,0);
+    return c;
+  }
+
+  function drawSlice(){
+    if(!numSlices) return;
+
+    const idx        = Number(sliceIndexInput.value) - 1;
+    const brightness = Number(sliceBrightnessInput.value);
+    const contrast   = Number(sliceContrastInput.value);
+    const threshold  = Number(sliceThresholdInput.value);
+    sliceIndexLabel.textContent = (idx+1) + ' / ' + numSlices;
+
+    const img = sliceImages[idx];
+    if(!img) return;
+
+    resizeSliceCanvas();
+    const cw = sliceCanvas.width;
+    const ch = sliceCanvas.height;
+    const iw = img.naturalWidth;
+    const ih = img.naturalHeight;
+
+    const baseCanvas = processSliceToCanvas(img, brightness, contrast, threshold);
+    const overlay = getOverlayLayer(idx);
+
+    sliceCtx.save();
+    sliceCtx.setTransform(1,0,0,1,0,0);
+    sliceCtx.fillStyle = 'black';
+    sliceCtx.fillRect(0,0,cw,ch);
+
+    const scale = Math.min(cw/iw, ch/ih);
+    const drawW = iw*scale, drawH = ih*scale;
+    const dx = (cw - drawW)/2;
+    const dy = (ch - drawH)/2;
+
+    lastScale = scale;
+    lastDX = dx;
+    lastDY = dy;
+
+    sliceCtx.translate(dx,dy);
+    sliceCtx.scale(scale,scale);
+    sliceCtx.drawImage(baseCanvas,0,0);
+    sliceCtx.drawImage(overlay.canvas,0,0);
+    sliceCtx.restore();
+  }
+
+  // ========= 3D 初期化・再構築 =========
+  function buildVolumeGroup(){
+    if(!scene || !sliceImages.length) return;
+
+    // 既存の volumeGroup を削除
+    if(volumeGroup){
+      scene.remove(volumeGroup);
+      volumeGroup.traverse(obj=>{
+        if(obj.isMesh && obj.material){
+          if(obj.material.map) obj.material.map.dispose();
+          obj.material.dispose();
+        }
+        if(obj.geometry) obj.geometry.dispose();
+      });
+    }
+
+    volumeGroup = new THREE.Group();
+    const aspect = imageHeight / imageWidth;
+    const geo = new THREE.PlaneGeometry(1, aspect);
+
+    baseDz = 1 / numSlices;
+    layerGapScale = Number(layerGapInput.value);
+
+    for(let i=0;i<numSlices;i++){
+      const tex = new THREE.Texture(sliceImages[i]);
+      tex.needsUpdate = true;
+      tex.minFilter = THREE.LinearFilter;
+      tex.magFilter = THREE.LinearFilter;
+
+      const mat = new THREE.MeshBasicMaterial({
+        map: tex,
+        transparent: true,
+        opacity: 0.18,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        blending: THREE.AdditiveBlending
+      });
+
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.position.z = (i - numSlices/2) * baseDz * layerGapScale;
+      volumeGroup.add(mesh);
+    }
+    volumeGroup.scale.set(1.5,1.5,1.5);
+    scene.add(volumeGroup);
+
+    applyVolumeMode();
+    updateVolumeBrightnessContrast();
+  }
+
+  function initThreeIfNeeded(){
+    if(renderer) return;
+
+    renderer = new THREE.WebGLRenderer({antialias:true});
+    renderer.setPixelRatio(window.devicePixelRatio);
+    const rect = volumeContainer.getBoundingClientRect();
+    renderer.setSize(rect.width, rect.height);
+    volumeContainer.appendChild(renderer.domElement);
+
+    scene = new THREE.Scene();
+    scene.background = new THREE.Color(bgColorInput.value);
+
+    camera = new THREE.PerspectiveCamera(35, rect.width/rect.height, 0.1, 100);
+    targetDistance = 3;
+    camera.position.set(0,0,targetDistance);
+
+    const light = new THREE.AmbientLight(0xffffff, 1);
+    scene.add(light);
+
+    setup3DMouseControls(renderer.domElement);
+
+    autoRotate = animateToggle.checked;
+    animate();
+  }
+
+  function reloadVolume(){
+    if(!numSlices) return;
+    initThreeIfNeeded();
+    buildVolumeGroup();
+  }
+
+  function updateLayerGap(){
+    if(!volumeGroup) return;
+    layerGapScale = Number(layerGapInput.value);
+    for(let i=0;i<numSlices;i++){
+      const mesh = volumeGroup.children[i];
+      mesh.position.z = (i - numSlices/2) * baseDz * layerGapScale;
+    }
+  }
+
+  function updateVolumeBrightnessContrast(){
+    if(!volumeGroup || !numSlices) return;
+    const b   = Number(sliceBrightnessInput.value);
+    const c   = Number(sliceContrastInput.value);
+    const thr = Number(sliceThresholdInput.value);
+
+    for(let i=0;i<numSlices;i++){
+      const img = sliceImages[i];
+      const baseCanvas = processSliceToCanvas(img, b, c, thr);
+      const overlay = getOverlayLayer(i);
+      const ctx = baseCanvas.getContext('2d');
+      ctx.drawImage(overlay.canvas,0,0);
+
+      const mesh = volumeGroup.children[i];
+      const tex = mesh.material.map;
+      tex.image = baseCanvas;
+      tex.needsUpdate = true;
+    }
+  }
+
+  function updateVolumeSingleSlice(idx){
+    if(!volumeGroup || !numSlices) return;
+    const b   = Number(sliceBrightnessInput.value);
+    const c   = Number(sliceContrastInput.value);
+    const thr = Number(sliceThresholdInput.value);
+
+    const img = sliceImages[idx];
+    const baseCanvas = processSliceToCanvas(img, b, c, thr);
+    const overlay = getOverlayLayer(idx);
+    const ctx = baseCanvas.getContext('2d');
+    ctx.drawImage(overlay.canvas,0,0);
+
+    const mesh = volumeGroup.children[idx];
+    const tex = mesh.material.map;
+    tex.image = baseCanvas;
+    tex.needsUpdate = true;
+  }
+
+  function applyVolumeMode(){
+    if(!volumeGroup) return;
+    const mode = volumeModeSelect.value;
+    const opacitySlider = Number(volumeOpacityInput.value);
+
+    if(mode === 'volume'){
+      volumeGroup.traverse(obj=>{
+        if(obj.isMesh && obj.material){
+          obj.material.blending   = THREE.AdditiveBlending;
+          obj.material.depthWrite = false;
+          obj.material.opacity    = opacitySlider;
+          obj.material.needsUpdate = true;
+        }
+      });
+    }else if(mode === 'planes'){
+      volumeGroup.traverse(obj=>{
+        if(obj.isMesh && obj.material){
+          obj.material.blending   = THREE.NormalBlending;
+          obj.material.depthWrite = true;
+          obj.material.opacity    = Math.min(1.0, opacitySlider * 1.5);
+          obj.material.needsUpdate = true;
+        }
+      });
+    }else if(mode === 'ometiff'){
+      volumeGroup.traverse(obj=>{
+        if(obj.isMesh && obj.material){
+          obj.material.blending   = THREE.AdditiveBlending;
+          obj.material.depthWrite = false;
+          obj.material.opacity    = opacitySlider;
+          obj.material.needsUpdate = true;
+        }
+      });
+      if(!shownOmeTiffHint){
+        shownOmeTiffHint = true;
+        alert('【OME-TIFF（概念モード）】\n本アプリでは PNG スタックを OME-TIFF 的に扱っているだけで、実際の OME-TIFF 読込は行っていません。');
+      }
+    }else if(mode === 'omezarr'){
+      volumeGroup.traverse(obj=>{
+        if(obj.isMesh && obj.material){
+          obj.material.blending   = THREE.AdditiveBlending;
+          obj.material.depthWrite = false;
+          obj.material.opacity    = opacitySlider;
+          obj.material.needsUpdate = true;
+        }
+      });
+      if(!shownOmeZarrHint){
+        shownOmeZarrHint = true;
+        alert('【OME-Zarr（概念モード）】\n大規模データ向け形式 OME-Zarr のイメージ表示モードであり、本物の Zarr 読み込みは行っていません。');
+      }
+    }
+  }
+
+  function updateVolumeOpacity(){
+    applyVolumeMode();
+  }
+
+  function onResize(){
+    resizeSliceCanvas();
+    drawSlice();
+    if(!renderer || !camera) return;
+    const r = volumeContainer.getBoundingClientRect();
+    renderer.setSize(r.width, r.height);
+    camera.aspect = r.width / r.height;
+    camera.updateProjectionMatrix();
+  }
+
+  function setup3DMouseControls(dom){
+    dom.addEventListener('pointerdown', e=>{
+      isDragging3D = true;
+      lastX3D = e.clientX;
+      lastY3D = e.clientY;
+    });
+    window.addEventListener('pointerup', ()=>{
+      isDragging3D = false;
+    });
+    dom.addEventListener('pointermove', e=>{
+      if(!isDragging3D || !volumeGroup) return;
+      const dx = e.clientX - lastX3D;
+      const dy = e.clientY - lastY3D;
+      lastX3D = e.clientX;
+      lastY3D = e.clientY;
+      const rotSpeed = 0.005;
+      volumeGroup.rotation.y += dx * rotSpeed;
+      volumeGroup.rotation.x += dy * rotSpeed;
+    });
+    dom.addEventListener('wheel', e=>{
+      e.preventDefault();
+      const delta = e.deltaY * 0.001;
+      targetDistance += delta;
+      targetDistance = Math.max(1.0, Math.min(10.0, targetDistance));
+    }, {passive:false});
+  }
+
+  function animate(){
+    requestAnimationFrame(animate);
+    if(autoRotate && volumeGroup){
+      volumeGroup.rotation.y += 0.003;
+    }
+    if(camera && renderer && scene){
+      camera.position.z += (targetDistance - camera.position.z) * 0.1;
+      renderer.render(scene,camera);
+    }
+  }
+
+  // ========= 物理スケール表示 =========
+  function updateScaleOverlay(){
+    if(!physicalWidthUm || !physicalHeightUm || !voxelZUm || !numSlices){
+      volumeScaleOverlay.textContent = '';
+      return;
+    }
+    const depthUm = voxelZUm * numSlices;
+    volumeScaleOverlay.innerHTML =
+      `W: ${physicalWidthUm.toFixed(1)} µm<br>` +
+      `H: ${physicalHeightUm.toFixed(1)} µm<br>` +
+      `D: ${depthUm.toFixed(1)} µm`;
+  }
+
+  function applyPhysicalScale(){
+    if(!numSlices || !imageWidth || !imageHeight){
+      alert('先に共焦点画像スタックを読み込んでください。');
+      return;
+    }
+
+    // 入力値を取得
+    const wIn = parseFloat(widthUmInput.value);
+    const hIn = parseFloat(heightUmInput.value);
+    const vxIn= parseFloat(voxelXInput.value);
+    const vyIn= parseFloat(voxelYInput.value);
+    const vzIn= parseFloat(voxelZInput.value);
+
+    // できるだけ矛盾しないように補完
+    voxelXUm = isNaN(vxIn) ? null : vxIn;
+    voxelYUm = isNaN(vyIn) ? null : vyIn;
+    voxelZUm = isNaN(vzIn) ? null : vzIn;
+
+    physicalWidthUm  = isNaN(wIn) ? null : wIn;
+    physicalHeightUm = isNaN(hIn) ? null : hIn;
+
+    // width / height が未入力なら voxelX/Y から計算
+    if(!physicalWidthUm && voxelXUm){
+      physicalWidthUm = voxelXUm * imageWidth;
+      widthUmInput.value = physicalWidthUm.toFixed(2);
+    }
+    if(!physicalHeightUm && voxelYUm){
+      physicalHeightUm = voxelYUm * imageHeight;
+      heightUmInput.value = physicalHeightUm.toFixed(2);
+    }
+
+    // voxelX/Y が未入力なら width/height から逆算
+    if(!voxelXUm && physicalWidthUm){
+      voxelXUm = physicalWidthUm / imageWidth;
+      voxelXInput.value = voxelXUm.toFixed(4);
+    }
+    if(!voxelYUm && physicalHeightUm){
+      voxelYUm = physicalHeightUm / imageHeight;
+      voxelYInput.value = voxelYUm.toFixed(4);
+    }
+
+    if(!physicalWidthUm || !physicalHeightUm || !voxelZUm){
+      alert('Width, Height, Voxel Z の少なくとも3つは必要です。');
+      return;
+    }
+
+    // 実際の Z / X 比 = (voxelZ * numSlices) / width
+    const depthUm = voxelZUm * numSlices;
+    const ratio = depthUm / physicalWidthUm;   // worldZ / worldX で worldX=1
+
+    // スライダーに反映（範囲外なら範囲内にクランプ）
+    let clampedRatio = Math.max(parseFloat(layerGapInput.min), Math.min(parseFloat(layerGapInput.max), ratio));
+    layerGapInput.value = clampedRatio;
+    updateLayerGap();
+
+    updateScaleOverlay();
+  }
+
+  // ========= 手描き＆消しゴム =========
+  function canvasToImageCoords(e){
+    const rect = sliceCanvas.getBoundingClientRect();
+    const xCanvas = e.clientX - rect.left;
+    const yCanvas = e.clientY - rect.top;
+    const xImg = (xCanvas - lastDX) / lastScale;
+    const yImg = (yCanvas - lastDY) / lastScale;
+    if(xImg < 0 || yImg < 0 || xImg >= imageWidth || yImg >= imageHeight){
+      return null;
+    }
+    return {x:xImg, y:yImg};
+  }
+
+  function setupDrawing(){
+    sliceCanvas.addEventListener('pointerdown', e=>{
+      if(!numSlices) return;
+      const idx = Number(sliceIndexInput.value) - 1;
+      const pos = canvasToImageCoords(e);
+      if(!pos) return;
+      isDrawing = true;
+      lastDrawX = pos.x;
+      lastDrawY = pos.y;
+
+      const overlay = getOverlayLayer(idx);
+      const ctx = overlay.ctx;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.lineWidth = Number(penSizeInput.value);
+      if(isErasingMode){
+        ctx.globalCompositeOperation = 'destination-out';
+        ctx.strokeStyle = 'rgba(0,0,0,1)';
+      }else{
+        ctx.globalCompositeOperation = 'source-over';
+        ctx.strokeStyle = penColorInput.value;
+      }
+      ctx.beginPath();
+      ctx.moveTo(lastDrawX, lastDrawY);
+    });
+
+    window.addEventListener('pointerup', ()=>{
+      isDrawing = false;
+    });
+
+    sliceCanvas.addEventListener('pointermove', e=>{
+      if(!isDrawing || !numSlices) return;
+      const idx = Number(sliceIndexInput.value) - 1;
+      const pos = canvasToImageCoords(e);
+      if(!pos) return;
+      const overlay = getOverlayLayer(idx);
+      const ctx = overlay.ctx;
+      ctx.lineWidth = Number(penSizeInput.value);
+      if(isErasingMode){
+        ctx.globalCompositeOperation = 'destination-out';
+        ctx.strokeStyle = 'rgba(0,0,0,1)';
+      }else{
+        ctx.globalCompositeOperation = 'source-over';
+        ctx.strokeStyle = penColorInput.value;
+      }
+      ctx.lineTo(pos.x, pos.y);
+      ctx.stroke();
+
+      lastDrawX = pos.x;
+      lastDrawY = pos.y;
+
+      drawSlice();
+      updateVolumeSingleSlice(idx);
+    });
+
+    eraserToggle.addEventListener('change', ()=>{
+      isErasingMode = eraserToggle.checked;
+      sliceCanvas.style.cursor = isErasingMode ? 'cell' : 'crosshair';
+    });
+  }
+
+  // ========= 共焦点画像スタック読み込み =========
+  function extractIndexFromName(name){
+    const m = name.match(/(\d+)(\.[^.]+)$/);
+    return m ? parseInt(m[1],10) : 0;
+  }
+
+  async function loadStackFromFiles(fileList){
+    const files = Array.from(fileList).filter(f => f.type.startsWith('image/'));
+    if(!files.length){
+      alert('画像ファイルが見つかりませんでした。');
+      return;
+    }
+    files.sort((a,b)=>{
+      const ia = extractIndexFromName(a.name);
+      const ib = extractIndexFromName(b.name);
+      if(ia !== ib) return ia - ib;
+      return a.name.localeCompare(b.name);
+    });
+
+    const imgs = await Promise.all(files.map(file=>{
+      return new Promise((resolve,reject)=>{
+        const url = URL.createObjectURL(file);
+        const img = new Image();
+        img.onload = ()=>{ URL.revokeObjectURL(url); resolve(img); };
+        img.onerror = e=>{ URL.revokeObjectURL(url); reject(e); };
+        img.src = url;
+      });
+    }));
+
+    sliceImages = imgs;
+    numSlices = imgs.length;
+    imageWidth = imgs[0].naturalWidth;
+    imageHeight= imgs[0].naturalHeight;
+    overlayLayers.length = 0; // リセット
+
+    sliceIndexInput.max = numSlices;
+    const mid = Math.max(1, Math.round(numSlices/2));
+    sliceIndexInput.value = mid;
+    sliceIndexLabel.textContent = mid + ' / ' + numSlices;
+
+    resizeSliceCanvas();
+    drawSlice();
+    reloadVolume();
+
+    // 新しいスタックを読んだら、物理情報は残っているかもしれないので一応スケール再計算
+    updateScaleOverlay();
+  }
+
+  // ========= 3D画像保存 =========
+  function save3DImage(){
+    if(!renderer){
+      alert('3D表示がまだありません。共焦点画像を読み込んでください。');
+      return;
+    }
+    const dataUrl = renderer.domElement.toDataURL('image/png');
+    const a = document.createElement('a');
+    a.href = dataUrl;
+    a.download = 'confocal-3d.png';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+  }
+
+  // ========= 3Dファイル保存／読込 =========
+  async function save3DConfig(){
+    if(!numSlices){
+      alert('共焦点画像スタックが読み込まれていません。');
+      return;
+    }
+    const settings = {
+      brightness: Number(sliceBrightnessInput.value),
+      contrast: Number(sliceContrastInput.value),
+      threshold: Number(sliceThresholdInput.value),
+      volumeOpacity: Number(volumeOpacityInput.value),
+      layerGap: Number(layerGapInput.value),
+      volumeMode: volumeModeSelect.value,
+      autoRotate: autoRotate,
+      bgColor: bgColorInput.value,
+      numSlices: numSlices,
+      currentSlice: Number(sliceIndexInput.value),
+
+      // 物理情報も保存
+      physicalWidthUm,
+      physicalHeightUm,
+      voxelXUm,
+      voxelYUm,
+      voxelZUm
+    };
+
+    const slices = [];
+    for(let i=0;i<numSlices;i++){
+      const baseCanvas = document.createElement('canvas');
+      baseCanvas.width = imageWidth;
+      baseCanvas.height= imageHeight;
+      const bctx = baseCanvas.getContext('2d');
+      bctx.drawImage(sliceImages[i],0,0);
+      const baseData = baseCanvas.toDataURL('image/png');
+
+      let overlayData = null;
+      const overlay = overlayLayers[i];
+      if(overlay){
+        overlayData = overlay.canvas.toDataURL('image/png');
+      }
+      slices.push({ base: baseData, overlay: overlayData });
+    }
+
+    const obj = { version:2, settings, slices };
+    const json = JSON.stringify(obj);
+    const blob = new Blob([json], {type:'application/json'});
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'confocal3d.json';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  }
+
+  function load3DConfigFromFile(file){
+    const reader = new FileReader();
+    reader.onload = async e=>{
+      try{
+        const obj = JSON.parse(e.target.result);
+        const settings = obj.settings || {};
+        const sliceDatas = obj.slices || [];
+        if(!sliceDatas.length){
+          alert('スライス情報が含まれていません。');
+          return;
+        }
+
+        const imgs = await Promise.all(
+          sliceDatas.map(sd => dataUrlToImage(sd.base))
+        );
+        sliceImages = imgs;
+        numSlices = imgs.length;
+        imageWidth = imgs[0].naturalWidth;
+        imageHeight= imgs[0].naturalHeight;
+        overlayLayers.length = 0;
+
+        for(let i=0;i<numSlices;i++){
+          const sd = sliceDatas[i];
+          if(sd.overlay){
+            const ovImg = await dataUrlToImage(sd.overlay);
+            const c = document.createElement('canvas');
+            c.width = imageWidth;
+            c.height= imageHeight;
+            const ctx = c.getContext('2d');
+            ctx.drawImage(ovImg,0,0);
+            overlayLayers[i] = {canvas:c, ctx:ctx};
+          }
+        }
+
+        // UIに設定を反映
+        if(settings.brightness != null)
+          sliceBrightnessInput.value = settings.brightness;
+        if(settings.contrast != null)
+          sliceContrastInput.value = settings.contrast;
+        if(settings.threshold != null)
+          sliceThresholdInput.value = settings.threshold;
+        if(settings.volumeOpacity != null)
+          volumeOpacityInput.value = settings.volumeOpacity;
+        if(settings.layerGap != null)
+          layerGapInput.value = settings.layerGap;
+        if(settings.volumeMode)
+          volumeModeSelect.value = settings.volumeMode;
+        if(settings.bgColor){
+          bgColorInput.value = settings.bgColor;
+        }
+        if(settings.autoRotate != null){
+          autoRotate = !!settings.autoRotate;
+          animateToggle.checked = autoRotate;
+        }
+        sliceIndexInput.max = numSlices;
+        const cs = settings.currentSlice || 1;
+        sliceIndexInput.value = Math.min(Math.max(cs,1), numSlices);
+        sliceIndexLabel.textContent = sliceIndexInput.value + ' / ' + numSlices;
+
+        // 物理情報も復元
+        physicalWidthUm  = settings.physicalWidthUm  ?? null;
+        physicalHeightUm = settings.physicalHeightUm ?? null;
+        voxelXUm = settings.voxelXUm ?? null;
+        voxelYUm = settings.voxelYUm ?? null;
+        voxelZUm = settings.voxelZUm ?? null;
+
+        if(physicalWidthUm)  widthUmInput.value  = physicalWidthUm;
+        if(physicalHeightUm) heightUmInput.value = physicalHeightUm;
+        if(voxelXUm) voxelXInput.value = voxelXUm;
+        if(voxelYUm) voxelYInput.value = voxelYUm;
+        if(voxelZUm) voxelZInput.value = voxelZUm;
+
+        // 再描画
+        resizeSliceCanvas();
+        drawSlice();
+        initThreeIfNeeded();
+        scene.background = new THREE.Color(bgColorInput.value);
+        reloadVolume();
+        updateScaleOverlay();
+      }catch(err){
+        console.error(err);
+        alert('3Dファイルの読み込みに失敗しました。');
+      }
+    };
+    reader.readAsText(file);
+  }
+
+  // ========= ドラッグ＆ドロップ（スタック読み込み） =========
+  document.addEventListener('dragover', e=>{
+    e.preventDefault();
+    document.body.classList.add('dragover');
+  });
+  document.addEventListener('dragleave', e=>{
+    if(e.target === document.documentElement || e.target === document.body){
+      document.body.classList.remove('dragover');
+    }
+  });
+  document.addEventListener('drop', e=>{
+    e.preventDefault();
+    document.body.classList.remove('dragover');
+    if(e.dataTransfer && e.dataTransfer.files){
+      loadStackFromFiles(e.dataTransfer.files);
+    }
+  });
+
+  document.addEventListener('dragover', ()=>{ dropOverlay.style.display='flex'; });
+  document.addEventListener('dragleave', ()=>{ dropOverlay.style.display='none'; });
+  document.addEventListener('drop', ()=>{ dropOverlay.style.display='none'; });
+
+  // ========= イベント登録 =========
+  window.addEventListener('resize', onResize);
+
+  sliceIndexInput.addEventListener('input', ()=>{
+    drawSlice();
+  });
+
+  sliceBrightnessInput.addEventListener('input', ()=>{
+    drawSlice();
+    updateVolumeBrightnessContrast();
+  });
+
+  sliceContrastInput.addEventListener('input', ()=>{
+    drawSlice();
+    updateVolumeBrightnessContrast();
+  });
+
+  sliceThresholdInput.addEventListener('input', ()=>{
+    drawSlice();
+    updateVolumeBrightnessContrast();
+  });
+
+  volumeOpacityInput.addEventListener('input', updateVolumeOpacity);
+  volumeModeSelect.addEventListener('change', applyVolumeMode);
+  layerGapInput.addEventListener('input', ()=>{
+    updateLayerGap();
+    updateScaleOverlay(); // 見た目比率が変わるので一応呼んでおく
+  });
+
+  animateToggle.addEventListener('change', ()=>{
+    autoRotate = animateToggle.checked;
+  });
+
+  bgColorInput.addEventListener('input', ()=>{
+    if(scene){
+      scene.background = new THREE.Color(bgColorInput.value);
+    }
+  });
+
+  openStackBtn.addEventListener('click', ()=>{
+    openStackInput.click();
+  });
+  openStackInput.addEventListener('change', e=>{
+    if(e.target.files && e.target.files.length){
+      loadStackFromFiles(e.target.files);
+    }
+  });
+
+  save3DImageBtn.addEventListener('click', save3DImage);
+  save3DConfigBtn.addEventListener('click', save3DConfig);
+  load3DConfigBtn.addEventListener('click', ()=>{
+    load3DConfigInput.click();
+  });
+  load3DConfigInput.addEventListener('change', e=>{
+    if(e.target.files && e.target.files[0]){
+      load3DConfigFromFile(e.target.files[0]);
+    }
+  });
+
+  applyPhysicalBtn.addEventListener('click', applyPhysicalScale);
+
+  // 手描き
+  setupDrawing();
+
+  // 最初は「画像を読み込んでください」状態
+  sliceIndexLabel.textContent = '- / -';
+  updateScaleOverlay();
+</script>
+</body>
+</html>
